@@ -5,35 +5,44 @@ on:
     - cron: '0 0 * * *'  # 每天UTC 0点 = 北京时间早8点
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   run-daily-tasks:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
-      - name: Download BiliBiliToolPro
+      - name: Build BiliBiliToolPro
+        env:
+          HUSKY: 0
         run: |
-          curl -L "https://github.com/RayWangQvQ/BiliBiliToolPro/releases/download/4.2.3/bilibili-tool-pro-v4.2.3-dotnet-dependent.zip" -o bilitool.zip
-          unzip bilitool.zip -d bilitool
+          dotnet publish src/Ray.BiliBiliTool.Console/Ray.BiliBiliTool.Console.csproj \
+            --configuration Release \
+            --self-contained false \
+            -p:Version=4.2.3-pr1258 \
+            -p:PublishSingleFile=true \
+            -p:DebugType=None \
+            -p:DebugSymbols=false \
+            -o "$GITHUB_WORKSPACE/bilitool"
 
       - name: Setup Cookie
+        env:
+          BILIBILI_COOKIES: ${{ secrets.BILIBILI_COOKIES }}
         run: |
-          mkdir -p bilitool/dotnet-dependent
-          cat > bilitool/dotnet-dependent/cookies.json << EOF
-          {
-            "BiliBiliCookies": [
-              "${{ secrets.BILIBILI_COOKIES }}"
-            ]
-          }
-          EOF
+          jq -n --arg cookie "$BILIBILI_COOKIES" \
+            '{BiliBiliCookies: [$cookie]}' > bilitool/cookies.json
 
       - name: Run Daily Task
         run: |
-          cd bilitool/dotnet-dependent
-          chmod +x Ray.BiliBiliTool.Console
-          for task in 3 4 5 6 7 8 9 11; do
-            echo "$task" | ./Ray.BiliBiliTool.Console
+          chmod +x bilitool/Ray.BiliBiliTool.Console
+          for task in Daily Manga MangaPrivilege VipPrivilege Silver2Coin Charge LiveFansMedal VipBigPoint; do
+            bilitool/Ray.BiliBiliTool.Console --runTasks="$task"
           done
