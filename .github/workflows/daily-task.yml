@@ -12,11 +12,11 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Download BiliBiliToolPro
         run: |
-          curl -L "https://github.com/RayWangQvQ/BiliBiliToolPro/releases/download/3.8.1/bilibili-tool-pro-v3.8.1-dotnet-dependent.zip" -o bilitool.zip
+          curl -L "https://github.com/RayWangQvQ/BiliBiliToolPro/releases/download/4.2.3/bilibili-tool-pro-v4.2.3-dotnet-dependent.zip" -o bilitool.zip
           unzip bilitool.zip -d bilitool
 
       - name: Setup Cookie
