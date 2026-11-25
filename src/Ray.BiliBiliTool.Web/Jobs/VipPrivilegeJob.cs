@@ -1,19 +1,17 @@
 using Quartz;
 using Ray.BiliBiliTool.Application.Contracts;
+using Ray.BiliBiliTool.Web.Services;
 
 namespace Ray.BiliBiliTool.Web.Jobs;
 
 public class VipPrivilegeJob(
     ILogger<VipPrivilegeJob> logger,
-    IVipPrivilegeTaskAppService appService
-) : BaseJob<VipPrivilegeJob>(logger)
+    IVipPrivilegeTaskAppService appService,
+    ITaskFailureBatchMonitor? failureMonitor = null
+) : BaseJob<VipPrivilegeJob>(logger, failureMonitor)
 {
-    private readonly ILogger<VipPrivilegeJob> _logger = logger;
     public static readonly JobKey Key = new(nameof(VipPrivilegeJob), Constants.BiliJobGroup);
 
-    protected override async Task DoExecuteAsync(IJobExecutionContext context)
-    {
-        _logger.LogInformation($"{nameof(VipPrivilegeJob)} started.");
+    protected override async Task DoExecuteAsync(IJobExecutionContext context) =>
         await appService.DoTaskAsync();
-    }
 }

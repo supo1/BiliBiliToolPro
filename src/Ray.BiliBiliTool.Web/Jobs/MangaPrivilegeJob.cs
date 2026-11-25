@@ -1,19 +1,17 @@
 using Quartz;
 using Ray.BiliBiliTool.Application.Contracts;
+using Ray.BiliBiliTool.Web.Services;
 
 namespace Ray.BiliBiliTool.Web.Jobs;
 
 public class MangaPrivilegeJob(
     ILogger<MangaPrivilegeJob> logger,
-    IMangaPrivilegeTaskAppService appService
-) : BaseJob<MangaPrivilegeJob>(logger)
+    IMangaPrivilegeTaskAppService appService,
+    ITaskFailureBatchMonitor? failureMonitor = null
+) : BaseJob<MangaPrivilegeJob>(logger, failureMonitor)
 {
-    private readonly ILogger<MangaPrivilegeJob> _logger = logger;
     public static readonly JobKey Key = new(nameof(MangaPrivilegeJob), Constants.BiliJobGroup);
 
-    protected override async Task DoExecuteAsync(IJobExecutionContext context)
-    {
-        _logger.LogInformation($"{nameof(MangaPrivilegeJob)} started.");
+    protected override async Task DoExecuteAsync(IJobExecutionContext context) =>
         await appService.DoTaskAsync();
-    }
 }

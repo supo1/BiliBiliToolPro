@@ -1,19 +1,17 @@
 using Quartz;
 using Ray.BiliBiliTool.Application.Contracts;
+using Ray.BiliBiliTool.Web.Services;
 
 namespace Ray.BiliBiliTool.Web.Jobs;
 
 public class UnfollowBatchedJob(
     ILogger<UnfollowBatchedJob> logger,
-    IUnfollowBatchedTaskAppService appService
-) : BaseJob<UnfollowBatchedJob>(logger)
+    IUnfollowBatchedTaskAppService appService,
+    ITaskFailureBatchMonitor? failureMonitor = null
+) : BaseJob<UnfollowBatchedJob>(logger, failureMonitor)
 {
-    private readonly ILogger<UnfollowBatchedJob> _logger = logger;
     public static readonly JobKey Key = new(nameof(UnfollowBatchedJob), Constants.BiliJobGroup);
 
-    protected override async Task DoExecuteAsync(IJobExecutionContext context)
-    {
-        _logger.LogInformation($"{nameof(UnfollowBatchedJob)} started.");
+    protected override async Task DoExecuteAsync(IJobExecutionContext context) =>
         await appService.DoTaskAsync();
-    }
 }

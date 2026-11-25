@@ -1,19 +1,14 @@
 using BlazingQuartz;
 using BlazingQuartz.Core;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using MudBlazor.Services;
-using Quartz;
-using Quartz.Impl.AdoJobStore;
-using Ray.BiliBiliTool.Agent.Extensions;
-using Ray.BiliBiliTool.Application.Extensions;
-using Ray.BiliBiliTool.Config.Extensions;
 using Ray.BiliBiliTool.Config.SQLite;
-using Ray.BiliBiliTool.DomainService.Extensions;
 using Ray.BiliBiliTool.Infrastructure;
 using Ray.BiliBiliTool.Infrastructure.EF;
 using Ray.BiliBiliTool.Infrastructure.EF.Extensions;
 using Ray.BiliBiliTool.Web.Components;
 using Ray.BiliBiliTool.Web.Extensions;
+using Ray.BiliBiliTool.Web.Services.Pages.BiliAccount;
 using Serilog;
 using Serilog.Debugging;
 
@@ -24,7 +19,6 @@ try
 {
     var builder = WebApplication.CreateBuilder(args);
 
-    builder.Configuration.AddJsonFile("config/cookies.json", optional: true, reloadOnChange: true);
     var sqliteConnStr = builder.Configuration.GetConnectionString("Sqlite");
     if (!string.IsNullOrEmpty(sqliteConnStr))
     {
@@ -34,6 +28,7 @@ try
             keyColumnName: "Key",
             valueColumnName: "Value"
         );
+        BiliAccountPageWorkflow.CompactStoredAccounts(builder.Configuration);
     }
 
     builder
@@ -84,41 +79,17 @@ try
         builder.Configuration.GetSection("BlazingQuartz")
     );
     builder.Services.AddBlazingQuartz();
-    builder.Services.AddMudServices();
-
-    builder.Services.AddQuartz(q =>
-    {
-        q.UsePersistentStore(storeOptions =>
-        {
-            storeOptions.UseMicrosoftSQLite(sqlLiteOptions =>
-            {
-                sqlLiteOptions.UseDriverDelegate<SQLiteDelegate>();
-                sqlLiteOptions.ConnectionString =
-                    sqliteConnStr ?? throw new InvalidOperationException();
-                sqlLiteOptions.TablePrefix = "QRTZ_";
-            });
-            storeOptions.UseSystemTextJsonSerializer();
-        });
-
-        q.AddBiliJobs(builder.Configuration);
-    });
-    builder.Services.AddQuartzHostedService(q => q.WaitForJobsToComplete = true);
+    builder.Services.AddBiliScheduler(builder.Configuration);
 
     builder
         .Services.AddWebServices()
         .AddAuthServices()
-        .AddAppServices()
-        .AddDomainServices()
-        .AddBiliBiliConfigs(builder.Configuration)
-        .AddBiliBiliClientApi(builder.Configuration);
+        .AddCoreModuleServices(builder.Configuration);
 
     var app = builder.Build();
 
     Global.ServiceProviderRoot = app.Services;
-
-    using var scope = app.Services.CreateScope();
-    var dbInitializer = scope.ServiceProvider.GetRequiredService<DbInitializer>();
-    dbInitializer.InitializeAsync().Wait();
+    await app.InitializeBiliToolAsync();
 
     if (app.Environment.IsDevelopment())
     {
@@ -133,6 +104,7 @@ try
     app.UseHttpsRedirection();
 
     app.UseStaticFiles();
+    app.MapStaticAssets();
     app.UseAntiforgery();
 
     app.UseSerilogRequestLogging();
@@ -154,9 +126,17 @@ try
 }
 catch (Exception ex)
 {
+    // 记完日志后必须重新抛出，让进程以非 0 退出码结束。
+    // 否则顶层语句正常返回、退出码为 0，Docker / 青龙 / SCF 等编排层会把
+    // 「启动崩溃」当成「正常退出」：不重启、不告警，只是端口从未监听。
+    // 退出码由运行时按未处理异常决定（Linux 134，Windows 0xE0434352），
+    // 详见 docs/adr/0001-web-startup-failure-must-exit-nonzero.md。
     Log.Fatal(ex, "Application terminated unexpectedly");
+    throw;
 }
 finally
 {
     Log.CloseAndFlush();
 }
+
+public partial class Program;

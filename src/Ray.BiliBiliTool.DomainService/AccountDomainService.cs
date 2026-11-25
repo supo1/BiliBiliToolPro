@@ -2,10 +2,15 @@
 using Microsoft.Extensions.Options;
 using Ray.BiliBiliTool.Agent;
 using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos;
-using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.Relation;
+using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ApiApi.Daily;
+using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ApiApi.Relation;
+using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ApiApi.UpInfo;
+using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.NavApi;
 using Ray.BiliBiliTool.Agent.BiliBiliAgent.Interfaces;
 using Ray.BiliBiliTool.Config.Options;
+using Ray.BiliBiliTool.Domain.Exceptions;
 using Ray.BiliBiliTool.DomainService.Interfaces;
+using UpInfoDto = Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ApiApi.UpInfo.UpInfo;
 
 namespace Ray.BiliBiliTool.DomainService;
 
@@ -14,9 +19,8 @@ namespace Ray.BiliBiliTool.DomainService;
 /// </summary>
 public class AccountDomainService(
     ILogger<AccountDomainService> logger,
-    IDailyTaskApi dailyTaskApi,
-    IUserInfoApi userInfoApi,
-    IRelationApi relationApi,
+    IApiApi apiApi,
+    INavApi navApi,
     IOptionsMonitor<UnfollowBatchedTaskOptions> unfollowBatchedTaskOptions,
     IOptionsMonitor<DailyTaskOptions> dailyTaskOptions
 ) : IAccountDomainService
@@ -31,12 +35,11 @@ public class AccountDomainService(
     /// <returns></returns>
     public async Task<UserInfo> LoginByCookie(BiliCookie cookie)
     {
-        BiliApiResponse<UserInfo> apiResponse = await userInfoApi.LoginByCookie(cookie.ToString());
+        BiliApiResponse<UserInfo> apiResponse = await navApi.GetNavAsync(cookie.ToString());
 
         if (apiResponse.Code != 0 || !apiResponse.Data!.IsLogin)
         {
-            throw new Exception("登录失败，请检查Cookie");
-            ;
+            throw new BiliBusinessException("登录失败，请检查Cookie");
         }
 
         UserInfo useInfo = apiResponse.Data;
@@ -70,18 +73,18 @@ public class AccountDomainService(
     public async Task<DailyTaskInfo> GetDailyTaskStatus(BiliCookie ck)
     {
         DailyTaskInfo result = new();
-        BiliApiResponse<DailyTaskInfo> apiResponse = await dailyTaskApi.GetDailyTaskRewardInfoAsync(
+        BiliApiResponse<DailyTaskInfo> apiResponse = await apiApi.GetDailyTaskRewardInfoAsync(
             ck.ToString()
         );
         if (apiResponse.Code == 0)
         {
             logger.LogDebug("请求本日任务完成状态成功");
-            result = apiResponse.Data;
+            result = apiResponse.Data ?? result;
         }
         else
         {
             logger.LogWarning("获取今日任务完成状态失败：{result}", apiResponse.ToJsonStr());
-            result = (await dailyTaskApi.GetDailyTaskRewardInfoAsync(ck.ToString())).Data;
+            result = (await apiApi.GetDailyTaskRewardInfoAsync(ck.ToString())).Data ?? result;
             //todo:偶发性请求失败，再请求一次，这么写很丑陋，待用polly再框架层面实现
         }
 
@@ -128,10 +131,24 @@ public class AccountDomainService(
         {
             Pn = totalPage,
         };
-        List<UpInfo> followings = (await relationApi.GetFollowingsByTag(req, ck.ToString())).Data;
+        BiliApiResponse<List<UpInfoDto>> followingsResponse = await apiApi.GetFollowingsByTag(
+            req,
+            ck.ToString()
+        );
+        if (followingsResponse.Code != 0 || followingsResponse.Data is null)
+        {
+            logger.LogWarning(
+                "获取分组下的up失败：{message}({code})",
+                followingsResponse.Message,
+                followingsResponse.Code
+            );
+            return;
+        }
+
+        List<UpInfoDto> followings = followingsResponse.Data;
         followings.Reverse();
 
-        var targetList = new List<UpInfo>();
+        var targetList = new List<UpInfoDto>();
 
         if (count <= followings.Count)
         {
@@ -149,7 +166,7 @@ public class AccountDomainService(
                 if (pn <= 0)
                     break;
                 req.Pn = pn;
-                followings = (await relationApi.GetFollowingsByTag(req, ck.ToString())).Data;
+                followings = (await apiApi.GetFollowingsByTag(req, ck.ToString())).Data ?? [];
                 followings.Reverse();
             }
         }
@@ -158,7 +175,7 @@ public class AccountDomainService(
         int success = 0;
         for (int i = 1; i <= targetList.Count && i <= count; i++)
         {
-            UpInfo info = targetList[i - 1];
+            UpInfoDto info = targetList[i - 1];
 
             logger.LogInformation("【序号】{num}", i);
             logger.LogInformation("【UP】{up}", info.Uname);
@@ -175,7 +192,7 @@ public class AccountDomainService(
                 tagId
             );
             var modifyReq = new ModifyRelationRequest(info.Mid, ck.BiliJct);
-            var re = await relationApi.ModifyRelation(modifyReq, ck.ToString(), modifyReferer);
+            var re = await apiApi.ModifyRelation(modifyReq, ck.ToString(), modifyReferer);
 
             if (re.Code == 0)
             {
@@ -205,7 +222,7 @@ public class AccountDomainService(
     private async Task<TagDto?> GetTag(string groupName, BiliCookie ck)
     {
         string getTagsReferer = string.Format(RelationApiConstant.GetTagsReferer, ck.UserId);
-        List<TagDto> tagList = (await relationApi.GetTags(ck.ToString(), getTagsReferer)).Data!;
+        List<TagDto> tagList = (await apiApi.GetTags(ck.ToString(), getTagsReferer)).Data!;
         var tag = tagList.FirstOrDefault(x => x.Name == groupName);
         return tag;
     }
@@ -217,42 +234,36 @@ public class AccountDomainService(
     /// <returns>升级时间</returns>
     public int CalculateUpgradeTime(UserInfo useInfo)
     {
-        double availableCoins =
-            decimal.ToDouble(useInfo.Money ?? 0) - _dailyTaskOptions.NumberOfProtectedCoins;
-        long needExp =
-            useInfo.Level_info != null
-                ? useInfo.Level_info.GetNext_expLong() - useInfo.Level_info.Current_exp
-                : 0;
-        int needDay;
+        var level = useInfo.Level_info;
+        if (level is null || level.Current_level >= 6)
+            return 0;
 
-        if (availableCoins < 0)
-            needDay = (int)(
-                (double)needExp / 25
-                + _dailyTaskOptions.NumberOfProtectedCoins
-                - Math.Abs(availableCoins)
-            );
+        decimal needExp = (decimal)level.GetNext_expLong() - level.Current_exp;
+        if (needExp <= 0)
+            return 0;
 
-        switch (_dailyTaskOptions.NumberOfCoins)
+        int dailyExp =
+            5 + (_dailyTaskOptions.IsWatchVideo ? 5 : 0) + (_dailyTaskOptions.IsShareVideo ? 5 : 0);
+        int coinLimit = Math.Clamp(_dailyTaskOptions.NumberOfCoins, 0, 5);
+        decimal availableCoins =
+            decimal.Floor(useInfo.Money ?? 0)
+            - Math.Max(0, _dailyTaskOptions.NumberOfProtectedCoins);
+
+        // Forecast one login coin per day, spending only above the protected balance.
+        decimal ExpAfter(int days) =>
+            (decimal)days * dailyExp
+            + 10 * Math.Min((decimal)days * coinLimit, Math.Max(0, availableCoins + days));
+
+        int low = 1;
+        int high = int.MaxValue;
+        while (low < high)
         {
-            case 0:
-                needDay = (int)(needExp / 15);
-                break;
-            case 1:
-                needDay = (int)(needExp / 25);
-                break;
-            default:
-                int dailyExpAvailable = 15 + _dailyTaskOptions.NumberOfCoins * 10;
-                double needFrontDay = availableCoins / (_dailyTaskOptions.NumberOfCoins - 1);
-
-                if ((double)needExp / dailyExpAvailable > needFrontDay)
-                    needDay = (int)(
-                        needFrontDay + (needExp - dailyExpAvailable * needFrontDay) / 25
-                    );
-                else
-                    needDay = (int)(needExp / dailyExpAvailable);
-                break;
+            int middle = low + (high - low) / 2;
+            if (ExpAfter(middle) >= needExp)
+                high = middle;
+            else
+                low = middle + 1;
         }
-
-        return needDay;
+        return low;
     }
 }

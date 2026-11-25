@@ -2,15 +2,16 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos;
-using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ViewMall;
+using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ShowApi;
 using Ray.BiliBiliTool.Agent.BiliBiliAgent.Interfaces;
 using Ray.BiliBiliTool.Console;
 
 namespace Ray.BiliBiliTool.Agent.FunctionalTests;
 
+[Trait("Category", "External")]
 public class VipMallApiTests
 {
-    private readonly IVipMallApi _api;
+    private readonly IShowApi _api;
 
     private readonly BiliCookie _ck;
 
@@ -23,8 +24,8 @@ public class VipMallApiTests
             //"HTTPS_PROXY=localhost:8888"
         };
         IHost host = Program.CreateHost(envs.ToArray());
-        _ck = host.Services.GetRequiredService<BiliCookie>();
-        _api = host.Services.GetRequiredService<IVipMallApi>();
+        _ck = ExternalCookie.Require(host.Services);
+        _api = host.Services.GetRequiredService<IShowApi>();
     }
 
     [Fact]
@@ -34,7 +35,7 @@ public class VipMallApiTests
         var req = new ViewVipMallRequest() { Csrf = _ck.BiliJct };
 
         // Act
-        BiliApiResponse re = await _api.ViewVipMallAsync(req, null);
+        BiliApiResponse re = await _api.ViewVipMallAsync(req, _ck.ToString());
 
         // Assert
         re.Code.Should().Be(0);

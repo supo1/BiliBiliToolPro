@@ -1,17 +1,17 @@
 using Quartz;
 using Ray.BiliBiliTool.Application.Contracts;
+using Ray.BiliBiliTool.Web.Services;
 
 namespace Ray.BiliBiliTool.Web.Jobs;
 
-public class ChargeJob(ILogger<ChargeJob> logger, IChargeTaskAppService appService)
-    : BaseJob<ChargeJob>(logger)
+public class ChargeJob(
+    ILogger<ChargeJob> logger,
+    IChargeTaskAppService appService,
+    ITaskFailureBatchMonitor? failureMonitor = null
+) : BaseJob<ChargeJob>(logger, failureMonitor)
 {
-    private readonly ILogger<ChargeJob> _logger = logger;
     public static readonly JobKey Key = new(nameof(ChargeJob), Constants.BiliJobGroup);
 
-    protected override async Task DoExecuteAsync(IJobExecutionContext context)
-    {
-        _logger.LogInformation($"{nameof(ChargeJob)} started.");
+    protected override async Task DoExecuteAsync(IJobExecutionContext context) =>
         await appService.DoTaskAsync();
-    }
 }

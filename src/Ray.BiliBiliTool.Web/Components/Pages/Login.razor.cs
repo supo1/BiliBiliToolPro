@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.AspNetCore.Components.Authorization;
 using MudBlazor;
+using Ray.BiliBiliTool.Web.Services.Pages.Login;
 
 namespace Ray.BiliBiliTool.Web.Components.Pages;
 
@@ -8,6 +9,12 @@ public partial class Login : ComponentBase
 {
     [Inject]
     private NavigationManager NavigationManager { get; set; } = null!;
+
+    [Inject]
+    private ILoginPageStateFactory LoginPageStateFactory { get; set; } = null!;
+
+    [Inject]
+    private AuthenticationStateProvider AuthenticationStateProvider { get; set; } = null!;
 
     private string _username = "";
     private string _password = "";
@@ -35,17 +42,18 @@ public partial class Login : ComponentBase
     private string? returnUrl;
     private bool _loginError = false;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
+        var authenticationState = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        if (authenticationState.User.Identity?.IsAuthenticated == true)
+        {
+            NavigationManager.NavigateTo("/", replace: true);
+            return;
+        }
+
         var uri = NavigationManager.ToAbsoluteUri(NavigationManager.Uri);
-        var query = QueryHelpers.ParseQuery(uri.Query);
-        if (query.TryGetValue("returnUrl", out var param))
-        {
-            returnUrl = param.First();
-        }
-        if (query.TryGetValue("error", out var errorParam) && bool.TryParse(errorParam.FirstOrDefault(), out var parsed) && parsed)
-        {
-            _loginError = true;
-        }
+        var state = LoginPageStateFactory.Create(uri);
+        returnUrl = state.ReturnUrl;
+        _loginError = state.HasLoginError;
     }
 }

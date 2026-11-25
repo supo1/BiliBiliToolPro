@@ -1,17 +1,17 @@
 using Quartz;
 using Ray.BiliBiliTool.Application.Contracts;
+using Ray.BiliBiliTool.Web.Services;
 
 namespace Ray.BiliBiliTool.Web.Jobs;
 
-public class LiveLotteryJob(ILogger<LiveLotteryJob> logger, ILiveLotteryTaskAppService appService)
-    : BaseJob<LiveLotteryJob>(logger)
+public class LiveLotteryJob(
+    ILogger<LiveLotteryJob> logger,
+    ILiveLotteryTaskAppService appService,
+    ITaskFailureBatchMonitor? failureMonitor = null
+) : BaseJob<LiveLotteryJob>(logger, failureMonitor)
 {
-    private readonly ILogger<LiveLotteryJob> _logger = logger;
     public static readonly JobKey Key = new(nameof(LiveLotteryJob), Constants.BiliJobGroup);
 
-    protected override async Task DoExecuteAsync(IJobExecutionContext context)
-    {
-        _logger.LogInformation($"{nameof(LiveLotteryJob)} started.");
+    protected override async Task DoExecuteAsync(IJobExecutionContext context) =>
         await appService.DoTaskAsync();
-    }
 }

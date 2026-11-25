@@ -2,10 +2,12 @@
 using Microsoft.Extensions.Options;
 using Ray.BiliBiliTool.Agent;
 using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos;
-using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.Relation;
-using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.Video;
+using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ApiApi.Daily;
+using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ApiApi.Relation;
+using Ray.BiliBiliTool.Agent.BiliBiliAgent.Dtos.ApiApi.Video;
 using Ray.BiliBiliTool.Agent.BiliBiliAgent.Interfaces;
 using Ray.BiliBiliTool.Config.Options;
+using Ray.BiliBiliTool.Domain.Exceptions;
 using Ray.BiliBiliTool.DomainService.Dtos;
 using Ray.BiliBiliTool.DomainService.Interfaces;
 
@@ -17,22 +19,24 @@ namespace Ray.BiliBiliTool.DomainService;
 public class VideoDomainService(
     ILogger<VideoDomainService> logger,
     IOptionsMonitor<DailyTaskOptions> dailyTaskOptions,
-    IRelationApi relationApi,
-    IVideoApi videoApi,
-    IVideoWithoutCookieApi videoWithoutCookieApi
+    IApiApi apiApi
 ) : IVideoDomainService
 {
     private readonly DailyTaskOptions _dailyTaskOptions = dailyTaskOptions.CurrentValue;
     private readonly Dictionary<string, int> _expDic = Config.Constants.ExpDic;
 
     /// <summary>
-    /// 获取视频详情
+    /// 获取视频详情（WBI 签名版，避免 -412）
     /// </summary>
     /// <param name="aid"></param>
+    /// <param name="ck"></param>
     /// <returns></returns>
-    public async Task<VideoDetail> GetVideoDetail(string aid)
+    public async Task<VideoDetail> GetVideoDetail(string aid, BiliCookie ck)
     {
-        var re = await videoWithoutCookieApi.GetVideoDetail(aid);
+        var re = await apiApi.GetVideoDetail(
+            new GetVideoDetailRequest { aid = aid },
+            ck.ToString()
+        );
         return re.Data!;
     }
 
@@ -42,7 +46,14 @@ public class VideoDomainService(
     /// <returns></returns>
     public async Task<RankingInfo> GetRandomVideoOfRanking()
     {
-        var apiResponse = await videoWithoutCookieApi.GetRegionRankingVideosV2();
+        var apiResponse = await apiApi.GetRegionRankingVideosV2();
+        if (apiResponse.Code != 0 || apiResponse.Data is null)
+        {
+            throw new BiliBusinessException(
+                $"获取排行榜失败：{apiResponse.Message}({apiResponse.Code})"
+            );
+        }
+
         logger.LogDebug("获取排行榜成功");
         var data = apiResponse.Data.List[new Random().Next(apiResponse.Data.List.Count)];
         return data;
@@ -60,14 +71,14 @@ public class VideoDomainService(
             pn = new Random().Next(1, total + 1),
         };
 
-        BiliApiResponse<SearchUpVideosResponse> re = await videoApi.SearchVideosByUpId(
+        BiliApiResponse<SearchUpVideosResponse> re = await apiApi.SearchVideosByUpId(
             req,
             ck.ToString()
         );
 
         if (re.Code != 0)
         {
-            throw new Exception(re.Message);
+            throw new BiliBusinessException(re.Message);
         }
 
         return re.Data?.List?.Vlist.FirstOrDefault();
@@ -82,13 +93,13 @@ public class VideoDomainService(
     {
         var req = new SearchVideosByUpIdDto() { mid = upId };
 
-        BiliApiResponse<SearchUpVideosResponse> re = await videoApi.SearchVideosByUpId(
+        BiliApiResponse<SearchUpVideosResponse> re = await apiApi.SearchVideosByUpId(
             req,
             ck.ToString()
         );
         if (re.Code != 0)
         {
-            throw new Exception(re.Message);
+            throw new BiliBusinessException(re.Message);
         }
 
         return re.Data!.Page.Count;
@@ -162,7 +173,12 @@ public class VideoDomainService(
             Realtime = playedTime,
             Real_played_time = playedTime,
         };
-        BiliApiResponse apiResponse = await videoApi.UploadVideoHeartbeat(request, ck.ToString());
+        BiliApiResponse apiResponse = await apiApi.UploadVideoHeartbeat(
+            request.Aid,
+            request.Played_time,
+            request,
+            ck.ToString()
+        );
 
         if (apiResponse.Code == 0)
         {
@@ -186,7 +202,19 @@ public class VideoDomainService(
     public async Task ShareVideo(VideoInfoDto videoInfo, BiliCookie ck)
     {
         var request = new ShareVideoRequest(long.Parse(videoInfo.Aid), ck.BiliJct);
-        BiliApiResponse apiResponse = await videoApi.ShareVideo(request, ck.ToString());
+        BiliApiResponse apiResponse = await apiApi.ShareVideo(request, ck.ToString());
+
+        // -403 is an account-level risk-control marker: retrying, refreshing the device
+        // profile or switching devices does not help and only makes the marker worse,
+        // so skip today's share without retrying.
+        if (apiResponse.Code == -403)
+        {
+            logger.LogWarning(
+                "视频分享被-403拒绝（账号级风控标记），跳过当日分享，aid：{aid}",
+                videoInfo.Aid
+            );
+            return;
+        }
 
         if (apiResponse.Code == 0)
         {
@@ -204,7 +232,7 @@ public class VideoDomainService(
     /// </summary>
     /// <param name="videoInfo"></param>
     /// <returns></returns>
-    private async Task<bool> OpenVideo(VideoInfoDto videoInfo, BiliCookie ck)
+    public async Task<bool> OpenVideo(VideoInfoDto videoInfo, BiliCookie ck)
     {
         var request = new UploadVideoHeartbeatRequest
         {
@@ -217,7 +245,12 @@ public class VideoDomainService(
         };
 
         //开始上报一次
-        BiliApiResponse apiResponse = await videoApi.UploadVideoHeartbeat(request, ck.ToString());
+        BiliApiResponse apiResponse = await apiApi.UploadVideoHeartbeat(
+            request.Aid,
+            request.Played_time,
+            request,
+            ck.ToString()
+        );
 
         if (apiResponse.Code == 0)
         {
@@ -236,7 +269,7 @@ public class VideoDomainService(
     /// 获取一个视频用来观看并分享
     /// </summary>
     /// <returns></returns>
-    private async Task<VideoInfoDto> GetRandomVideoForWatchAndShare(BiliCookie ck)
+    public async Task<VideoInfoDto> GetRandomVideoForWatchAndShare(BiliCookie ck)
     {
         //先从配置的或关注的up中取
         var video = await GetRandomVideoOfFollowingUps(ck);
@@ -269,11 +302,11 @@ public class VideoDomainService(
 
         //关注列表
         var request = new GetFollowingsRequest(long.Parse(ck.UserId));
-        BiliApiResponse<GetFollowingsResponse> result = await relationApi.GetFollowings(
+        BiliApiResponse<GetFollowingsResponse> result = await apiApi.GetFollowings(
             request,
             ck.ToString()
         );
-        if (result.Data.Total > 0)
+        if (result.Code == 0 && result.Data is not null && result.Data.Total > 0)
         {
             var video = await GetRandomVideoOfUps(result.Data.List.Select(x => x.Mid).ToList(), ck);
             if (video != null)
